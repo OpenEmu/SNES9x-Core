@@ -27,6 +27,7 @@
 
 #import "SNESGameCore.h"
 #import <OpenEmuBase/OERingBuffer.h>
+#import <OpenEmuBase/OEGameCoreDisplayModes.h>
 #import <OpenGL/gl.h>
 
 #include "snes9x.h"
@@ -41,6 +42,8 @@
 #include "screenshot.h"
 #include "cheats.h"
 #include "conffile.h"
+#include "cpuexec.h"
+#include "getset.h"
 #import "OESNESSystemResponderClient.h"
 
 #define SAMPLERATE      32040
@@ -57,6 +60,7 @@
     uint16_t *_soundBufferCurrent;
     NSURL    *_romURL;
     NSMutableDictionary<NSString *, NSNumber *> *_cheatList;
+    NSString *_overclock; // "off", "compatible" or "max"
 }
 
 - (void)finalizeAudioSamples;
@@ -86,6 +90,69 @@ static __weak SNESGameCore *_current;
     free(_soundBuffer);
 }
 
+#pragma mark - CPU overclock (display mode "overclock")
+
+// Same cycle values as the libretro core option "Reduce Slowdown":
+// off = 6/8/12 (stock timing), compatible = 4/5/6, max = 3/3/3.
+// The value is stored like any other display mode preference; it is only
+// changed explicitly (manual-only), never by cycling through display modes.
+static NSString *const OCPrefKey          = @"overclock";
+static NSString *const OCNameOff          = @"CPU Overclock: Off";
+static NSString *const OCNameCompatible   = @"CPU Overclock: Compatible";
+static NSString *const OCNameMax          = @"CPU Overclock: Max";
+
+static NSString *OCNormalize(id value)
+{
+    NSString *v = [value isKindOfClass:NSString.class] ? [(NSString *)value lowercaseString] : nil;
+    if([v isEqualToString:@"max"]) return @"max";
+    if([v isEqualToString:@"compatible"]) return @"compatible";
+    return @"off";
+}
+
+static void OCSetCycles(NSString *mode)
+{
+    if([mode isEqualToString:@"max"])             { Settings.OneClockCycle = 3; Settings.OneSlowClockCycle = 3; Settings.TwoClockCycles = 3; }
+    else if([mode isEqualToString:@"compatible"]) { Settings.OneClockCycle = 4; Settings.OneSlowClockCycle = 5; Settings.TwoClockCycles = 6; }
+    else                                          { Settings.OneClockCycle = 6; Settings.OneSlowClockCycle = 8; Settings.TwoClockCycles = 12; }
+}
+
+// Recompute the current memory speed from the active cycle settings.
+static void OCRefreshMemorySpeed(void)
+{
+    CPU.FastROMSpeed = (Memory.FillRAM[0x420D] & 1) ? ONE_CYCLE : SLOW_ONE_CYCLE;
+    S9xSetPCBase(Registers.PBPC);
+}
+
+static NSDictionary *OCOption(NSString *name, NSString *value, NSString *current)
+{
+    return @{ OEGameCoreDisplayModeNameKey : name,
+              OEGameCoreDisplayModePrefKeyNameKey : OCPrefKey,
+              OEGameCoreDisplayModePrefValueNameKey : value,
+              OEGameCoreDisplayModeStateKey : @([current isEqualToString:value]),
+              OEGameCoreDisplayModeManualOnlyKey : @YES };
+}
+
+- (NSArray<NSDictionary<NSString *, id> *> *)displayModes
+{
+    NSString *m = _overclock ?: @"off";
+    return @[ @{ OEGameCoreDisplayModeGroupNameKey : @"CPU Overclock",
+                 OEGameCoreDisplayModeGroupItemsKey : @[ OCOption(OCNameOff, @"off", m),
+                                                         OCOption(OCNameCompatible, @"compatible", m),
+                                                         OCOption(OCNameMax, @"max", m) ] } ];
+}
+
+- (void)changeDisplayWithMode:(NSString *)displayMode
+{
+    NSString *mode = nil;
+    if([displayMode isEqualToString:OCNameOff]) mode = @"off";
+    else if([displayMode isEqualToString:OCNameCompatible]) mode = @"compatible";
+    else if([displayMode isEqualToString:OCNameMax]) mode = @"max";
+    if(!mode) return;
+    _overclock = mode;
+    OCSetCycles(mode);
+    OCRefreshMemorySpeed();
+}
+
 #pragma mark - Execution
 
 - (BOOL)loadFileAtPath:(NSString *)path error:(NSError **)error
@@ -109,9 +176,9 @@ static __weak SNESGameCore *_current;
     Settings.AutoSaveDelay          = 0;
     // Hack
     Settings.InterpolationMethod    = DSP_INTERPOLATION_GAUSSIAN;
-    Settings.OneClockCycle          = ONE_CYCLE;
-    Settings.OneSlowClockCycle      = SLOW_ONE_CYCLE;
-    Settings.TwoClockCycles         = TWO_CYCLES;
+    // With ALLOW_CPU_OVERCLOCK the cycle macros read these settings, so set the values explicitly.
+    _overclock = OCNormalize(self.displayModeInfo[OCPrefKey]);
+    OCSetCycles(_overclock);
     Settings.SuperFXClockMultiplier = 100;
     Settings.OverclockMode          = 0;
     Settings.SeparateEchoBuffer     = false;
@@ -173,6 +240,8 @@ static __weak SNESGameCore *_current;
                 return NO;
             }
         }
+
+        OCRefreshMemorySpeed();
 
         // Load SRAM
         NSURL *url = [NSURL fileURLWithPath:path];
@@ -779,7 +848,14 @@ static void FinalizeSamplesAudioCallback(void *context)
     uint32 stateLength = (uint32)state.length;
 
     if(S9xUnfreezeGameMem(stateBytes, stateLength) == SUCCESS)
+    {
+        // A save state restores CPU.FastROMSpeed as it was when the state was made
+        // (stock 6/8 cycles). Games only write $420D at boot, so the overclock would
+        // silently be lost after loading a state. Re-derive it from the active settings.
+        // See https://github.com/snes9xgit/snes9x/issues/1118
+        OCRefreshMemorySpeed();
         return YES;
+    }
 
     if(outError) {
         *outError = [NSError errorWithDomain:OEGameCoreErrorDomain code:OEGameCoreCouldNotLoadStateError userInfo:@{
