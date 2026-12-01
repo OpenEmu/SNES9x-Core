@@ -848,7 +848,14 @@ static void FinalizeSamplesAudioCallback(void *context)
     uint32 stateLength = (uint32)state.length;
 
     if(S9xUnfreezeGameMem(stateBytes, stateLength) == SUCCESS)
+    {
+        // A save state restores CPU.FastROMSpeed as it was when the state was made
+        // (stock 6/8 cycles). Games only write $420D at boot, so the overclock would
+        // silently be lost after loading a state. Re-derive it from the active settings.
+        // See https://github.com/snes9xgit/snes9x/issues/1118
+        OCRefreshMemorySpeed();
         return YES;
+    }
 
     if(outError) {
         *outError = [NSError errorWithDomain:OEGameCoreErrorDomain code:OEGameCoreCouldNotLoadStateError userInfo:@{
