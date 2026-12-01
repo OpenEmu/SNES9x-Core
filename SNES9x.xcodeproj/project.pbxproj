@@ -740,6 +740,7 @@
 					"-DHAVE_INTTYPES_H",
 					"-DHAVE_STDINT_H",
 					"-DRIGHTSHIFT_IS_SAR",
+					"-DALLOW_CPU_OVERCLOCK",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "org.openemu.${PRODUCT_NAME:identifier}";
 				PRODUCT_NAME = SNES9x;
@@ -771,6 +772,7 @@
 					"-DHAVE_INTTYPES_H",
 					"-DHAVE_STDINT_H",
 					"-DRIGHTSHIFT_IS_SAR",
+					"-DALLOW_CPU_OVERCLOCK",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "org.openemu.${PRODUCT_NAME:identifier}";
 				PRODUCT_NAME = SNES9x;
